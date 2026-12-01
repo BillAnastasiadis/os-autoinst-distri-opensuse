@@ -38,6 +38,14 @@ An optional, comma-separated list of SAPHanaSR-tester cases, for example
 Optional. How to install SAPHanaSR-tester on the jumphost: 'package', 'source'
 or 'none'. The default is the method of the playbook.
 
+=item B<HANASR_TESTER_VARIANT>
+
+Optional. The SAPHanaSR-angi configuration variant that the playbook sets in the
+cluster: 'conservative' or 'progressive'. The default is the variant of the
+playbook. With 'progressive', the cluster fences a node when HANA fails on it:
+set B<HANASR_TESTER_CASES> to cases of this variant, for example
+'nop,kill_prim_inst_fencing'. Not supported on EC2.
+
 =back
 
 =head1 MAINTAINER
@@ -67,6 +75,8 @@ sub run {
     my @prepare = ('saphanasr-tester-prepare.yaml', "-e tester_results_dir=$results_dir");
     push @prepare, '-e tester_install_method=' . get_var('HANASR_TESTER_INSTALL_METHOD')
       if get_var('HANASR_TESTER_INSTALL_METHOD');
+    push @prepare, '-e tester_variant=' . get_var('HANASR_TESTER_VARIANT')
+      if get_var('HANASR_TESTER_VARIANT');
     my @run = ('saphanasr-tester-run.yaml', "-e tester_results_dir=$results_dir");
     push @run, '-e tester_cases=' . get_var('HANASR_TESTER_CASES')
       if get_var('HANASR_TESTER_CASES');
