@@ -31,4 +31,5 @@ schedule:
   - support_server/login
   - support_server/setup
   - ha/barrier_init
+  - sles4sap/sap_hanasr_tester.py
   - support_server/wait_children

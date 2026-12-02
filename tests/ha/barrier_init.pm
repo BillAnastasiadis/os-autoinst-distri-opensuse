@@ -179,6 +179,8 @@ sub run {
         barrier_create("HANA_INIT_CONF_$cluster_name", $num_nodes);
         barrier_create("HANA_CREATED_CONF_$cluster_name", $num_nodes);
         barrier_create("HANA_LOADED_CONF_$cluster_name", $num_nodes);
+        barrier_create("HANASR_TESTER_STARTING", $num_nodes + 1);
+        barrier_create("HANASR_TESTER_DONE", $num_nodes + 1);
         barrier_create("MONITORING_CONF_DONE_$cluster_name", $num_nodes);
         barrier_create("CLUSTER_GRACEFUL_SHUTDOWN_$cluster_name", $num_nodes);
         # We have to create barriers for each nodes if we want to be able to fence *all* nodes
