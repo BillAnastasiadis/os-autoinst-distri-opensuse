@@ -9,16 +9,17 @@ sles4sap/publiccloud/hana_sr_tester.pm - Runs SAPHanaSR-tester cases against the
 
 =head1 DESCRIPTION
 
-This module runs the SAPHanaSR-tester playbooks of the qe-sap-deployment project
-as the Ansible sequence 'test'. The playbooks install SAPHanaSR-tester on the
-jumphost, prepare the cluster and run the tester cases. The cluster must use
-SAPHanaSR-angi.
+This module runs the playbook 'saphanasr-tester-prepare.yaml' of the
+qe-sap-deployment project as the Ansible sequence 'test'. The playbook prepares
+the cluster and installs SAPHanaSR-tester and the script 'saphanasr-tester-run'
+on the jumphost. Then the module runs the tester cases with this script. The
+cluster must use SAPHanaSR-angi.
 
 The module uploads the log and the result of each case and shows each case as one
 test result. The module fails if a case fails.
 
 Do not schedule this module together with 'sles4sap/publiccloud/hana_sr_takeover'
-or 'sles4sap/publiccloud/hana_sr_test_secondary'. The playbooks enable the
+or 'sles4sap/publiccloud/hana_sr_test_secondary'. The playbook enables the
 automated registration in the cluster. Those test modules register the old
 primary manually.
 
@@ -30,8 +31,9 @@ This module is scheduled by C<hana_sr_schedule_tester.pm>.
 
 =item B<HANASR_TESTER_CASES>
 
-An optional, comma-separated list of SAPHanaSR-tester cases, for example
-'nop,kill_prim_inst'. The default is the list of the playbook.
+Mandatory. A comma-separated list of SAPHanaSR-tester cases, for example
+'nop,kill_prim_inst'. The cases run in this sequence. The cases after a failed
+case do not run.
 
 =item B<HANASR_TESTER_INSTALL_METHOD>
 
@@ -71,32 +73,37 @@ sub run {
 
     select_serial_terminal;
 
+    my $cases = get_required_var('HANASR_TESTER_CASES');
     my $results_dir = '/tmp/saphanasr-tester-results';
     my @prepare = ('saphanasr-tester-prepare.yaml', "-e tester_results_dir=$results_dir");
     push @prepare, '-e tester_install_method=' . get_var('HANASR_TESTER_INSTALL_METHOD')
       if get_var('HANASR_TESTER_INSTALL_METHOD');
     push @prepare, '-e tester_variant=' . get_var('HANASR_TESTER_VARIANT')
       if get_var('HANASR_TESTER_VARIANT');
-    my @run = ('saphanasr-tester-run.yaml', "-e tester_results_dir=$results_dir");
-    push @run, '-e tester_cases=' . get_var('HANASR_TESTER_CASES')
-      if get_var('HANASR_TESTER_CASES');
     qesap_ansible_create_section(
         ansible_section => 'test',
-        section_content => [join(' ', @prepare), join(' ', @run)]);
+        section_content => [join(' ', @prepare)]);
 
-    # The run playbook stops each case that runs too long.
-    # This timeout is only a limit for the complete sequence.
     my @ret = qesap_execute(
         cmd => 'ansible',
         cmd_options => '-s test',
         logname => 'qesap_exec_ansible_tester.log.txt',
-        timeout => 4 * 3600,
+        timeout => 1800,
         verbose => 1);
+    die "The preparation for SAPHanaSR-tester failed. qesap.py returned $ret[0]" if $ret[0];
+
+    # The script stops each case that runs too long. The command 'timeout' is
+    # only a limit for the complete run: it stops the script, and the script
+    # then stops the tester and writes the report.
+    my $timeout = 4 * 3600;
+    my $rc = script_run(
+        "timeout -k 30 $timeout saphanasr-tester-run --config $results_dir/runner.json --cases '$cases'",
+        timeout => $timeout + 60);
 
     foreach my $file (split(/\n/, script_output("ls -1 $results_dir/* 2>/dev/null", proceed_on_failure => 1))) {
         ($file =~ /\.xml$/) ? parse_extra_log('XUnit', $file) : upload_logs($file, failok => 1);
     }
-    die "SAPHanaSR-tester failed. qesap.py returned $ret[0]" if $ret[0];
+    die "SAPHanaSR-tester failed. saphanasr-tester-run returned $rc" if $rc;
 }
 
 1;
