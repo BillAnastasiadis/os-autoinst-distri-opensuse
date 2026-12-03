@@ -33,7 +33,13 @@ This module is scheduled by C<hana_sr_schedule_tester.pm>.
 
 Mandatory. A comma-separated list of SAPHanaSR-tester cases, for example
 'nop,kill_prim_inst'. The cases run in this sequence. The cases after a failed
-case do not run.
+case do not run, unless B<HANASR_TESTER_CONTINUE_ON_FAIL> is set.
+
+=item B<HANASR_TESTER_CONTINUE_ON_FAIL>
+
+Optional. Set it to '1' to run the remaining cases after a failed case. The
+default is to stop at the first failed case. In both modes, the module fails if
+a case fails.
 
 =item B<HANASR_TESTER_INSTALL_METHOD>
 
@@ -96,9 +102,9 @@ sub run {
     # only a limit for the complete run: it stops the script, and the script
     # then stops the tester and writes the report.
     my $timeout = 4 * 3600;
-    my $rc = script_run(
-        "timeout -k 30 $timeout saphanasr-tester-run --config $results_dir/runner.json --cases '$cases'",
-        timeout => $timeout + 60);
+    my $cmd = "saphanasr-tester-run --config $results_dir/runner.json --cases '$cases'";
+    $cmd .= ' --continue-on-fail' if get_var('HANASR_TESTER_CONTINUE_ON_FAIL');
+    my $rc = script_run("timeout -k 30 $timeout $cmd", timeout => $timeout + 60);
 
     foreach my $file (split(/\n/, script_output("ls -1 $results_dir/* 2>/dev/null", proceed_on_failure => 1))) {
         ($file =~ /\.xml$/) ? parse_extra_log('XUnit', $file) : upload_logs($file, failok => 1);
