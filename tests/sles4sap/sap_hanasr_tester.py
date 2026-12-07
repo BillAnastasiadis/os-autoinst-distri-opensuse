@@ -9,12 +9,16 @@
 
 from testapi import *
 from lockapi import barrier_wait
+from mmapi import wait_for_children
 from packaging.version import parse
 
 perl.require("serial_terminal")
 perl.require("utils")
 perl.require("hacluster")
 perl.require("sles4sap")
+
+RESULTS_DIR = "/root/test"
+SCRIPT = "/usr/local/bin/saphanasr-tester-run"
 
 def is_supportserver():
     return get_var("SUPPORT_SERVER", 0)
@@ -56,7 +60,7 @@ def prepare_hanasr_tester(nodes):
     # has other double-quotes. Need to check whether the upstream version has this and perhaps open a bug
     assert_script_run(r"""sed -i "/cmd_pick =/s/\" \"/' '/" /usr/lib/SAPHanaSR-tester/saphana_sr_test.py""")
 
-def prepare_test_script(node1, node2):
+def prepare_test_script():
     # Copy the properties file included in the tester package. Focusing only in angi at the moment, but
     # perhaps "angi" below can be a variable
     assert_script_run("cp -i /usr/share/SAPHanaSR-tester/json/angi-ScaleUp/properties.json /root/")
@@ -70,46 +74,30 @@ def prepare_test_script(node1, node2):
     assert_script_run(f"sed -i -e 's/HA1/{sid}/' -e 's/00/{instance_number}/' -e 's/cln_SAPHanaTop/{topology}/' -e 's/mst_SAPHanaCon/{controller}/' /root/properties.json")
     assert_script_run("cat /root/properties.json")
     # Prepare test directory
-    assert_script_run("mkdir /root/test")
-    test_script = f"""#!/bin/bash
-# runtests 2024-09-18
-NODE1="{node1}"; NODE2="{node2}"
-ASTROOT=/usr/share/SAPHanaSR-tester/json/angi-ScaleUp
-SECNCAS="standby_secn_node kill_secn_indexserver kill_secn_inst kill_secn_node kill_secn_pacemakerd"
-PRIMCAS="block_sr standby_prim_node kill_prim_indexserver kill_prim_inst kill_prim_node free_log_area"
-BOTHCAS="block_manual_takeover maintenance_cluster_turn_hana maintenance_with_standby_nodes maintenance_cluster_hana_running split_brain_prio nop"
-TCASES="flup $SECNCAS free_log_area $PRIMCAS $BOTHCAS free_log_area"
-for TEST in $TCASES; do
-	echo "#### run test: $TEST ####"
-	SAPHanaSR-testCluster --testFile $ASTROOT/$TEST.json --remoteNodes $NODE1 $NODE2 --defaultsFile $ASTROOT/defaults.json --logFile $TEST.log --properties ../properties.json --dumpFailures \
-		--jsonOut $TEST.json
-	sleep 10
-	echo "#### end test: $TEST ####"
-done
-"""
-    perl.utils.write_sut_file("/root/test/runtests", test_script)
-    assert_script_run("chmod +x /root/test/runtests")
-    assert_script_run("cat /root/test/runtests")
+    assert_script_run(f"mkdir {RESULTS_DIR}")
+    # Get the script that runs the tester cases from the data directory
+    script_url = data_url("sles4sap/saphanasr_tester/saphanasr_tester_run.py")
+    assert_script_run(f"curl -v -fL {script_url} -o {SCRIPT}")
+    assert_script_run(f"chmod +x {SCRIPT}")
 
-def run_tests():
-    assert_script_run("cd /root/test")
-    assert_script_run("./runtests 2>&1 | tee SAPHanaSR-tester.log", 3600)
-    assert_script_run("cd")
+def run_tests(nodes):
+    cases = get_required_var("HANASR_TESTER_CASES")
+    # The script stops each case that runs too long. The command 'timeout' is only a limit for
+    # the complete run: it stops the script, and the script then stops the tester and writes
+    # the report
+    timeout = 4 * 3600
+    cmd = f"{SCRIPT} --nodes {' '.join(nodes)} --properties /root/properties.json --results-dir {RESULTS_DIR} --cases '{cases}'"
+    if check_var("HANASR_TESTER_CONTINUE_ON_FAIL", "1"):
+        cmd += " --continue-on-fail"
+    return int(script_run(f"timeout -k 30 {timeout} {cmd}", timeout + 60))
 
 def results():
-    assert_script_run("cd /root/test")
-    assert_script_run("tar -zcf /root/tester-results.tar.gz .")
+    assert_script_run(f"tar -zcf /root/tester-results.tar.gz -C {RESULTS_DIR} .")
     upload_logs("/root/tester-results.tar.gz")
-    assert_script_run(r"""echo -n '{"tests": [' > results""")
-    assert_script_run(r"NUMTESTS=$(ls *.json|wc -l)")
-    assert_script_run(r"PASSED=$(egrep status.*pass *.json|cut -d: -f1|sort -u|wc -l)")
-    assert_script_run(r"""for f in *.json; do TNAME=$(basename "$f" ".json"); RESULT=$(grep status "$f"|tail -1|cut -d\" -f4); echo -n '{"name": "' >> results; echo -n $TNAME >> results; echo -n '", "test_index": 0, "outcome": "' >> results; echo -n $RESULT >> results; echo -n '"}, ' >> results; done""")
-    assert_script_run(r"sed -i -e '$ s/..$//' results")
-    version = get_required_var("VERSION")
-    assert_script_run("""echo -n '], "info": {"timestamp": 1796141973.1908567, "distro": "%s", "results_file": "results"}, "summary": {"duration": 919.3952400684357, "passed": ' >> results""" % (version))
-    assert_script_run(r"""echo -n $PASSED >> results; echo -n ', "num_tests": ' >> results; echo -n $NUMTESTS >> results; echo '}}' >> results""")
-    parse_extra_log("IPA", "/root/test/results")
-    assert_script_run("cd /root")
+    # Each case is one test result. The report is missing when the script did not start
+    junit = f"{RESULTS_DIR}/junit-saphanasr-tester.xml"
+    if int(script_run(f"test -f {junit}")) == 0:
+        parse_extra_log("XUnit", junit)
 
 def _set_grub_timeout(time):
     try:
@@ -136,10 +124,17 @@ def run(self):
                  to run from a system outside the cluster nodes, this module attempt to
                  configure and run the test from the support server which should be otherwise
                  idle by the time the HANA node jobs are done configuring HanaSR.
+                 The script data/sles4sap/saphanasr_tester/saphanasr_tester_run.py runs the
+                 cases. Each case is one test result. The module fails in the support server
+                 job if a case fails.
 
     OPENQA SETTINGS:
 
     * SUPPORT_SERVER: tells if a job is a support server or not
+    * HANASR_TESTER_CASES: mandatory in the support server job. A comma-separated list of
+      SAPHanaSR-tester cases, for example 'nop,kill_prim_inst'. The cases run in this sequence
+    * HANASR_TESTER_CONTINUE_ON_FAIL: optional. Set it to '1' to run the remaining cases
+      after a failed case. The default is to stop at the first failed case
 
     """
     perl.serial_terminal.select_serial_terminal()
@@ -159,17 +154,23 @@ def run(self):
     barrier_wait("HANASR_TESTER_STARTING")
 
     # Run SAPHanaSR-test from the support server
+    rc = 0
     if is_supportserver():
         # Get cluster nodes' hostname's prefix
         prefix = get_var("CLUSTER_INFOS").split(":")[0]
         nodes = [f"{prefix}-node0{i}" for i in ["1", "2"]]
 
         prepare_hanasr_tester(nodes)
-        prepare_test_script(nodes[0], nodes[1])
-        run_tests()
+        prepare_test_script()
+        rc = run_tests(nodes)
         results()
 
     barrier_wait("HANASR_TESTER_DONE")
+
+    if rc:
+        # openQA stops the parallel jobs of a job that fails: let the node jobs end first
+        wait_for_children()
+        exit(f"SAPHanaSR-tester failed. saphanasr-tester-run returned {rc}")
 
 def test_flags(self):
     return {'fatal': 1, 'milestone': 1}
