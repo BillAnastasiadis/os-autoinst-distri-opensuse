@@ -167,6 +167,13 @@ def run(self):
 
     barrier_wait("HANASR_TESTER_DONE")
 
+    if not is_supportserver():
+        # Upload the cluster report and the HANA traces of the node. They show what the cluster
+        # and the HANA hooks did during the cases. Some cases restart the node, and then the
+        # consoles are not logged in: reset them, so that the export logs in again
+        reset_consoles()
+        perl.hacluster.ha_export_logs()
+
     if rc:
         # openQA stops the parallel jobs of a job that fails: let the node jobs end first
         wait_for_children()
