@@ -11,9 +11,10 @@ sles4sap/publiccloud/hana_sr_tester.pm - Runs SAPHanaSR-tester cases against the
 
 This module runs the playbook 'saphanasr-tester-prepare.yaml' of the
 qe-sap-deployment project as the Ansible sequence 'test'. The playbook prepares
-the cluster and installs SAPHanaSR-tester and the script 'saphanasr-tester-run'
-on the jumphost. Then the module runs the tester cases with this script. The
-cluster must use SAPHanaSR-angi.
+the cluster and installs SAPHanaSR-tester on the jumphost. Then the module gets
+the script 'data/sles4sap/saphanasr_tester/saphanasr_tester_run.py' of this
+repository, installs it on the jumphost as 'saphanasr-tester-run' and runs the
+tester cases with it. The cluster must use SAPHanaSR-angi.
 
 The module uploads the log and the result of each case and shows each case as one
 test result. The module fails if a case fails.
@@ -98,11 +99,17 @@ sub run {
         verbose => 1);
     die "The preparation for SAPHanaSR-tester failed. qesap.py returned $ret[0]" if $ret[0];
 
+    my $script = '/usr/local/bin/saphanasr-tester-run';
+    assert_script_run(join(' ', 'curl', '-v', '-fL',
+            data_url('sles4sap/saphanasr_tester/saphanasr_tester_run.py'),
+            '-o', $script));
+    assert_script_run("chmod +x $script");
+
     # The script stops each case that runs too long. The command 'timeout' is
     # only a limit for the complete run: it stops the script, and the script
     # then stops the tester and writes the report.
     my $timeout = 4 * 3600;
-    my $cmd = "saphanasr-tester-run --config $results_dir/runner.json --cases '$cases'";
+    my $cmd = "$script --config $results_dir/runner.json --cases '$cases'";
     $cmd .= ' --continue-on-fail' if get_var('HANASR_TESTER_CONTINUE_ON_FAIL');
     my $rc = script_run("timeout -k 30 $timeout $cmd", timeout => $timeout + 60);
 
